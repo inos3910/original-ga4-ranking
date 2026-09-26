@@ -101,6 +101,12 @@ class SettingsPage
       return (string) get_option(self::OPT_CREDENTIALS, '');
     }
 
+    // update_option() は sanitize_option 経由でこのコールバックを再度通すため、
+    // 既に暗号化済みの値（平文からの移行や「今すぐ更新」経由の保存）はそのまま通す。
+    if (Credentials::is_encrypted($value)) {
+      return $value;
+    }
+
     $decoded = json_decode($value, true);
     if (!is_array($decoded) || empty($decoded['client_email']) || empty($decoded['private_key'])) {
       $this->add_settings_error_once('ga4_ranking_credentials', 'JSONキーの形式が正しくありません。');
