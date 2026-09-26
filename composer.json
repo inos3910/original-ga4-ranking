@@ -1,5 +1,7 @@
 {
     "require": {
-        "google/analytics-data": "^0.11.2"
+        "php": ">=8.2",
+        "ext-sodium": "*",
+        "google/analytics-data": "^0.27.0"
     }
 }
