@@ -32,7 +32,6 @@ class SettingsPage
     add_action('admin_menu', [$this, 'add_menu']);
     add_action('admin_init', [$this, 'register_settings']);
     add_action('admin_init', [$this, 'maybe_migrate_plaintext_credentials']);
-    add_action('admin_init', [$this, 'maybe_schedule_refresh_after_save']);
     add_action('admin_notices', [$this, 'missing_vendor_notice']);
     add_action('added_option', [$this, 'disable_autoload_for_secret_options'], 10, 2);
     add_action('updated_option', [$this, 'disable_autoload_for_secret_options'], 10, 2);
@@ -118,8 +117,12 @@ class SettingsPage
 
   public function sanitize_property_id($value)
   {
-    $value = is_string($value) ? preg_replace('/\D+/', '', $value) : '';
-    return is_string($value) ? $value : '';
+    $value = is_string($value) ? trim($value) : '';
+    if ($value !== '' && !ctype_digit($value)) {
+      $this->add_settings_error_once('ga4_ranking_property_id', 'プロパティIDは数字のみで入力してください。');
+      return (string) get_option(self::OPT_PROPERTY_ID, '');
+    }
+    return $value;
   }
 
   public function sanitize_dimension_filter($value)
@@ -142,8 +145,12 @@ class SettingsPage
       return '';
     }
     // スキームやパスが混入していたら取り除き、ホスト名相当のみ残す
-    $host = wp_parse_url($value, PHP_URL_HOST);
-    return is_string($host) && $host !== '' ? $host : $value;
+    $host = wp_parse_url(str_contains($value, '://') ? $value : 'https://' . $value, PHP_URL_HOST);
+    if (!is_string($host) || !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
+      $this->add_settings_error_once('ga4_ranking_hostname', 'ホスト名を確認してください。');
+      return (string) get_option(self::OPT_HOSTNAME, '');
+    }
+    return strtolower($host);
   }
 
   public function sanitize_checkbox($value): string
@@ -187,21 +194,6 @@ class SettingsPage
       return;
     }
     update_option(self::OPT_CREDENTIALS, Credentials::encrypt($value), false);
-  }
-
-  /**
-   * 設定保存の直後（?settings-updated=true）に、その場での取得予約を入れる。
-   */
-  public function maybe_schedule_refresh_after_save(): void
-  {
-    if (!is_admin() || !current_user_can('manage_options')) {
-      return;
-    }
-    $page = isset($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
-    if ($page !== self::SLUG || empty($_GET['settings-updated'])) {
-      return;
-    }
-    RankingCache::schedule_immediate_refresh();
   }
 
   public function render_credentials_field(): void

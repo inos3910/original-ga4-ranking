@@ -23,6 +23,8 @@ $options = [
   'ga4_ranking_hostname',
   'ga4_ranking_delete_data_on_uninstall',
   'ga4_ranking_cache',
+  'ga4_ranking_cache_version',
+  'ga4_ranking_fetch_lock',
 ];
 
 foreach ($options as $option) {
@@ -32,3 +34,5 @@ foreach ($options as $option) {
 wp_clear_scheduled_hook('original_ga4_ranking_refresh');
 wp_clear_scheduled_hook('original_ga4_ranking_run_now');
 wp_clear_scheduled_hook('original_ga4_ranking_retry');
+
+delete_transient('ga4_ranking_cache');

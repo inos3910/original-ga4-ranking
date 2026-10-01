@@ -9,7 +9,7 @@ if (!defined('ABSPATH')) {
 /**
  * キャッシュ済みのランキングデータ（post_id, pv）を、公開状態などを見ながら
  * テーマから使える形（post_id, url, page_path, title, pv）に整形して返すクラス。
- * GA4 APIは一切呼ばない。
+ * キャッシュがない場合はGA4 APIを呼ぶ。
  */
 class RankingRepository
 {
@@ -24,7 +24,7 @@ class RankingRepository
       return [];
     }
 
-    $cache = RankingCache::get_raw();
+    $cache = (new RankingCache())->get();
     $rows = is_array($cache['rows']) ? $cache['rows'] : [];
     if ($rows === []) {
       return [];

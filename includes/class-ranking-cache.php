@@ -7,9 +7,9 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * GA4から取得したランキングデータの保存・更新（WP-Cron）を担当するクラス。
+ * GA4から取得したランキングデータの期限付きキャッシュを担当するクラス。
  *
- * フロント側は本クラスが保存した option を読むだけで、GA4 APIは呼ばない。
+ * キャッシュ失効時だけGA4 APIを呼ぶ。空の結果や失敗もキャッシュする。
  */
 class RankingCache
 {
@@ -18,8 +18,6 @@ class RankingCache
   public const RUN_NOW_HOOK = 'original_ga4_ranking_run_now';
   public const RETRY_HOOK = 'original_ga4_ranking_retry';
 
-  private const RETRY_DELAY = 30 * MINUTE_IN_SECONDS;
-
   private Ga4Client $client;
 
   public function __construct(?Ga4Client $client = null)
@@ -27,83 +25,91 @@ class RankingCache
     $this->client = $client ?? new Ga4Client();
   }
 
+  /** 旧版のCronと永続キャッシュを一度だけ片付ける。 */
   public function register_hooks(): void
   {
-    add_action(self::HOURLY_HOOK, [$this, 'maybe_refresh']);
-    add_action(self::RUN_NOW_HOOK, [$this, 'refresh']);
-    add_action(self::RETRY_HOOK, [$this, 'refresh']);
+    if (get_option('ga4_ranking_cache_version') !== 'transient-1') {
+      self::deactivate();
+      delete_option(self::OPTION_NAME);
+      update_option('ga4_ranking_cache_version', 'transient-1', false);
+    }
   }
 
   public static function activate(): void
   {
-    if (!wp_next_scheduled(self::HOURLY_HOOK)) {
-      wp_schedule_event(time(), 'hourly', self::HOURLY_HOOK);
-    }
+    self::deactivate();
   }
 
   public static function deactivate(): void
   {
-    wp_clear_scheduled_hook(self::HOURLY_HOOK);
-    wp_clear_scheduled_hook(self::RUN_NOW_HOOK);
-    wp_clear_scheduled_hook(self::RETRY_HOOK);
+    foreach ([self::HOURLY_HOOK, self::RUN_NOW_HOOK, self::RETRY_HOOK] as $hook) {
+      wp_clear_scheduled_hook($hook);
+    }
   }
 
-  /**
-   * hourly cron から呼ばれる。更新間隔が経過していれば取得する。
-   */
-  public function maybe_refresh(): void
+  /** 取得条件が変わったキャッシュは使用しない。秘密情報はハッシュにのみ含める。 */
+  private static function context(): string
   {
-    $cache = self::get_raw();
-    $interval = (int) apply_filters('original_ga4_ranking_refresh_interval', 12 * HOUR_IN_SECONDS);
-    $fetched_at = (int) ($cache['fetched_at'] ?? 0);
+    return hash('sha256', serialize([
+      get_option('ga4_ranking_credentials', ''),
+      get_option('ga4_ranking_property_id', ''),
+      get_option('ga4_ranking_dimension_filter', ''),
+      get_option('ga4_ranking_hostname', ''),
+      apply_filters('original_ga4_ranking_date_range_start', '30daysAgo'),
+      apply_filters('original_ga4_ranking_fetch_limit', 1000),
+      home_url('/'),
+    ]));
+  }
 
-    if ($fetched_at > 0 && (time() - $fetched_at) < $interval) {
-      return;
+  /** キャッシュがなければ取得する。0件・失敗も期限内は再取得しない。 */
+  public function get(): array
+  {
+    $cache = self::cached();
+    if ($cache !== false) {
+      return $cache;
     }
-
     $this->refresh();
+    return self::get_raw();
   }
 
-  /**
-   * 直ちに再取得する単発イベントを（重複がなければ）予約する。
-   */
-  public static function schedule_immediate_refresh(): void
+  private static function cached(): array|false
   {
-    if (!wp_next_scheduled(self::RUN_NOW_HOOK)) {
-      wp_schedule_single_event(time() + 1, self::RUN_NOW_HOOK);
-    }
+    $cache = get_transient(self::OPTION_NAME);
+    return is_array($cache) && ($cache['context'] ?? '') === self::context() ? $cache : false;
   }
 
-  private static function schedule_retry(): void
-  {
-    if (!wp_next_scheduled(self::RETRY_HOOK)) {
-      wp_schedule_single_event(time() + self::RETRY_DELAY, self::RETRY_HOOK);
-    }
-  }
-
-  /**
-   * GA4から取得し直し、post_idごとにPVを合算してPV降順で保存する。
-   * 例外はここで捕まえ、失敗時は前回のrowsを残してエラーを記録する。
-   */
   public function refresh(): bool
   {
-    $cache = self::get_raw();
-
-    try {
-      $rows = $this->fetch_rows();
-      $cache['rows'] = $rows;
-      $cache['fetched_at'] = time();
-      $cache['last_error'] = null;
-      $cache['last_error_at'] = null;
-      update_option(self::OPTION_NAME, $cache, false);
-      return true;
-    } catch (\Throwable $e) {
-      $cache['last_error'] = self::safe_message($e);
-      $cache['last_error_at'] = time();
-      update_option(self::OPTION_NAME, $cache, false);
-      self::schedule_retry();
+    $lock = 'ga4_ranking_fetch_lock';
+    $expires = (int) get_option($lock, 0);
+    if ($expires && $expires < time()) {
+      delete_option($lock);
+    }
+    // add_optionの一意制約で、永続オブジェクトキャッシュの有無によらず多重取得を防ぐ。
+    if (!add_option($lock, time() + 120, '', false)) {
       return false;
     }
+    $context = self::context();
+    try {
+      $rows = $this->fetch_rows();
+      $cache = ['rows' => $rows, 'fetched_at' => time(), 'last_error' => null, 'last_error_at' => null];
+      $ttl = max(60, (int) apply_filters('original_ga4_ranking_refresh_interval', 12 * HOUR_IN_SECONDS));
+    } catch (\Throwable $e) {
+      $cache = ['rows' => [], 'fetched_at' => null, 'last_error' => self::safe_message($e), 'last_error_at' => time()];
+      $ttl = max(60, (int) apply_filters('original_ga4_ranking_error_ttl', 10 * MINUTE_IN_SECONDS));
+    }
+    // 取得途中に設定が変更されていたら、古い条件の結果を公開しない。
+    if ($context !== self::context()) {
+      delete_option($lock);
+      return false;
+    }
+    $cache['context'] = $context;
+    try {
+      set_transient(self::OPTION_NAME, $cache, $ttl);
+    } finally {
+      delete_option($lock);
+    }
+    return $cache['last_error'] === null;
   }
 
   /**
@@ -190,16 +196,13 @@ class RankingCache
    */
   public static function get_raw(): array
   {
-    $cache = get_option(self::OPTION_NAME, []);
-    if (!is_array($cache)) {
-      $cache = [];
-    }
+    $cache = self::cached();
 
     return array_merge([
       'fetched_at' => null,
       'rows' => [],
       'last_error' => null,
       'last_error_at' => null,
-    ], $cache);
+    ], $cache === false ? [] : $cache);
   }
 }
