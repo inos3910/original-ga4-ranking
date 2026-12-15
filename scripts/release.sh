@@ -46,7 +46,15 @@ COMMIT="$(git rev-parse --short HEAD)"
 echo "[release] ${SLUG} ${VERSION}（commit ${COMMIT}）を書き出します。"
 
 # 3. 出力先の作り直し
-rm -rf "$OUT_DIR" "$ZIP_PATH"
+# 前回の出力は先に別名へ退けてから消す（Finder で開いていると削除中に
+# .DS_Store が書き込まれ、rm が "Directory not empty" で失敗するため）
+mkdir -p "$RELEASE_DIR"
+rm -f "$ZIP_PATH"
+if [ -e "$OUT_DIR" ]; then
+  OLD_DIR="${RELEASE_DIR}/.old-${SLUG}-$$"
+  mv "$OUT_DIR" "$OLD_DIR"
+  rm -rf "$OLD_DIR" 2>/dev/null || rm -rf "$OLD_DIR" || echo "[release] 注意: 前回の出力 ${OLD_DIR#"$ROOT_DIR"/} を消せませんでした（出力には影響しません）。"
+fi
 mkdir -p "$OUT_DIR"
 
 # 4. コミット済みの内容だけを取り出す
