@@ -120,6 +120,23 @@ endforeach;
 
 プラグインを削除しても、既定では設定（認証情報・GA4プロパティID・URLフィルター・ホスト名フィルター・キャッシュ）は削除されない。削除したい場合は、設定画面の「プラグイン削除時に設定を削除する」にチェックを入れて保存してからプラグインを削除する。
 
+## リリース手順
+
+本番にアップロードするものは、次のスクリプトで `release/` に書き出す。
+
+```sh
+bash scripts/release.sh
+```
+
+- コミット済みの内容（`git archive HEAD`）を元にし、`vendor/` は `composer.lock` から `composer install --no-dev` で入れ直す。追跡対象のファイルに未コミットの変更があると止まる。
+- `docs/` `tests/` `scripts/` `composer.json` `composer.lock` などの開発用ファイルは含めない。
+- 出力は次の2つ。
+  - `release/original-ga4-ranking/`：そのままアップロードするフォルダ
+  - `release/original-ga4-ranking-<Version>.zip`：管理画面の「プラグインを追加 → アップロード → 置き換え」用
+- PHP のコマンドを変えたい場合は `PHP_BIN=/path/to/php bash scripts/release.sh` とする。
+
+本番では、既存の `wp-content/plugins/original-ga4-ranking/` に上書きアップロードしない。別の場所に上げてからフォルダごと入れ替えるか、ZIP で置き換える。上書きすると、転送中に新旧のファイルが混ざってエラーになることがある。
+
 ## 参考 URL
 
 サービスアカウントの取得方法は下記でわかりやすく解説されていたものを勉強させていただきました。

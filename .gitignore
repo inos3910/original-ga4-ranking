@@ -10,3 +10,4 @@
 error_log
 node_modules/
 /vendor/
+/release/
