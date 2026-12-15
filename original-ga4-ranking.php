@@ -7,7 +7,7 @@
  * Description: GA4人気記事ランキング取得プラグイン
  * Author: SHARESL
  * Author URI: https://sharesl.net/
- * Version: 1.2.1
+ * Version: 1.3.0
  * Requires at least: 6.4
  * Requires PHP: 8.2
  * License: GPL-2.0-or-later
@@ -22,6 +22,7 @@ if (!defined('ABSPATH')) {
 
 require_once __DIR__ . '/includes/class-credentials.php';
 require_once __DIR__ . '/includes/class-ga4-client.php';
+require_once __DIR__ . '/includes/class-ranking-fetcher.php';
 require_once __DIR__ . '/includes/class-ranking-cache.php';
 require_once __DIR__ . '/includes/class-ranking-repository.php';
 require_once __DIR__ . '/includes/class-settings-fields.php';
@@ -64,7 +65,8 @@ class Ga4RankingPlugin
   }
 
   /**
-   * テーマ等から呼び出す公開API。期限内のtransientを返し、なければGA4 APIから取得する。
+   * テーマ等から呼び出す公開API。保存済みのランキングを返す（更新時期を過ぎていれば裏で取り直す）。
+   * 一度も取得していないときだけ、その場でGA4 APIから取得する。
    *
    * @param int $limit 返す件数
    * @param string $post_type 投稿タイプで絞り込む。空なら制限なし

@@ -49,6 +49,37 @@ class Credentials
   }
 
   /**
+   * 保存済みの認証情報を平文のJSON文字列で返す。
+   * 旧版の平文データならその場で暗号化して保存し直す（一度きり）。
+   *
+   * @return string|null 未設定なら空文字、復号できなければ null
+   */
+  public static function load(string $option_name): ?string
+  {
+    $stored = get_option($option_name, '');
+    if (!is_string($stored) || $stored === '') {
+      return '';
+    }
+    if (self::looks_like_plaintext_json($stored)) {
+      self::migrate_plaintext($option_name);
+      return $stored;
+    }
+    return self::decrypt($stored);
+  }
+
+  /**
+   * 平文で保存されている旧版の認証情報を暗号化して置き換える。
+   */
+  public static function migrate_plaintext(string $option_name): void
+  {
+    $stored = get_option($option_name, '');
+    if (!self::looks_like_plaintext_json($stored)) {
+      return;
+    }
+    update_option($option_name, self::encrypt($stored), false);
+  }
+
+  /**
    * この暗号化形式で保存された値かどうか（バージョン接頭辞で判定）。
    */
   public static function is_encrypted($value): bool

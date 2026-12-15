@@ -34,5 +34,7 @@ foreach ($options as $option) {
 wp_clear_scheduled_hook('original_ga4_ranking_refresh');
 wp_clear_scheduled_hook('original_ga4_ranking_run_now');
 wp_clear_scheduled_hook('original_ga4_ranking_retry');
+wp_clear_scheduled_hook('original_ga4_ranking_refresh_async');
 
+// 1.2.1 のキャッシュ（transient）が残っている場合に備えて削除する
 delete_transient('ga4_ranking_cache');

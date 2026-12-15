@@ -109,6 +109,9 @@ class SettingsFields
               <p>
                 <?php if ($raw['fetched_at']) : ?>
                   最終取得: <?php echo esc_html(wp_date('Y-m-d H:i:s', $raw['fetched_at'])); ?>（<?php echo count($raw['rows']); ?>件）
+                  <?php if (!empty($raw['next_refresh_at'])) : ?>
+                    <br>次回の更新予定: <?php echo esc_html(wp_date('Y-m-d H:i:s', (int) $raw['next_refresh_at'])); ?> 以降（裏で取り直し、それまでは上記の結果を表示します）
+                  <?php endif; ?>
                 <?php else : ?>
                   まだ取得していません。
                 <?php endif; ?>
