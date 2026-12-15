@@ -7,31 +7,41 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * GA4から取得したランキングデータの期限付きキャッシュを担当するクラス。
+ * ランキングデータの保存と更新時期を担当するクラス。
  *
- * キャッシュ失効時だけGA4 APIを呼ぶ。空の結果や失敗もキャッシュする。
+ * - 最後に取得できた結果は期限なしで保存し、表示には常にそれを使う（ランキングを空にしない）
+ * - 更新時期（取得から11時間）を過ぎたら、WP-Cronに取り直しを1回だけ登録して裏で上書きする
+ * - API失敗時は前回の結果を残し、10分後に取り直す
+ * - その場で取得するのは、保存済みの結果が一度もないときだけ
  */
 class RankingCache
 {
   public const OPTION_NAME = 'ga4_ranking_cache';
-  public const HOURLY_HOOK = 'original_ga4_ranking_refresh';
-  public const RUN_NOW_HOOK = 'original_ga4_ranking_run_now';
-  public const RETRY_HOOK = 'original_ga4_ranking_retry';
+  public const REFRESH_HOOK = 'original_ga4_ranking_refresh_async';
+  private const LOCK_NAME = 'ga4_ranking_fetch_lock';
+  private const CACHE_VERSION = 'persistent-1';
+  /** 旧版（1.2.0）が登録していたCron */
+  private const LEGACY_HOOKS = ['original_ga4_ranking_refresh', 'original_ga4_ranking_run_now', 'original_ga4_ranking_retry'];
 
-  private Ga4Client $client;
+  private RankingFetcher $fetcher;
 
-  public function __construct(?Ga4Client $client = null)
+  public function __construct(?RankingFetcher $fetcher = null)
   {
-    $this->client = $client ?? new Ga4Client();
+    $this->fetcher = $fetcher ?? new RankingFetcher();
   }
 
-  /** 旧版のCronと永続キャッシュを一度だけ片付ける。 */
   public function register_hooks(): void
   {
-    if (get_option('ga4_ranking_cache_version') !== 'transient-1') {
-      self::deactivate();
+    add_action(self::REFRESH_HOOK, [$this, 'refresh']);
+
+    // 旧版のCron・キャッシュを一度だけ片付ける
+    if (get_option('ga4_ranking_cache_version') !== self::CACHE_VERSION) {
+      foreach (self::LEGACY_HOOKS as $hook) {
+        wp_clear_scheduled_hook($hook);
+      }
+      delete_transient(self::OPTION_NAME);
       delete_option(self::OPTION_NAME);
-      update_option('ga4_ranking_cache_version', 'transient-1', false);
+      update_option('ga4_ranking_cache_version', self::CACHE_VERSION, false);
     }
   }
 
@@ -42,167 +52,132 @@ class RankingCache
 
   public static function deactivate(): void
   {
-    foreach ([self::HOURLY_HOOK, self::RUN_NOW_HOOK, self::RETRY_HOOK] as $hook) {
+    foreach (array_merge(self::LEGACY_HOOKS, [self::REFRESH_HOOK]) as $hook) {
       wp_clear_scheduled_hook($hook);
     }
   }
 
-  /** 取得条件が変わったキャッシュは使用しない。秘密情報はハッシュにのみ含める。 */
+  /** 取得条件（これが変わったら取り直す）。認証情報は結果に影響しないため含めない。 */
   private static function context(): string
   {
     return hash('sha256', serialize([
-      get_option('ga4_ranking_credentials', ''),
-      get_option('ga4_ranking_property_id', ''),
-      get_option('ga4_ranking_dimension_filter', ''),
-      get_option('ga4_ranking_hostname', ''),
+      get_option(SettingsPage::OPT_PROPERTY_ID, ''),
+      get_option(SettingsPage::OPT_URL_FILTER, ''),
+      get_option(SettingsPage::OPT_HOSTNAME, ''),
       apply_filters('original_ga4_ranking_date_range_start', '30daysAgo'),
       apply_filters('original_ga4_ranking_fetch_limit', 1000),
       home_url('/'),
     ]));
   }
 
-  /** キャッシュがなければ取得する。0件・失敗も期限内は再取得しない。 */
+  /**
+   * 表示用の保存データを返す。必要なら裏での取り直しを登録する。
+   *
+   * @return array{rows:array<int,array{post_id:int,pv:int}>,fetched_at:?int,last_error:?string,last_error_at:?int}
+   */
   public function get(): array
   {
-    $cache = self::cached();
-    if ($cache !== false) {
-      return $cache;
+    $stored = self::stored();
+    if ($stored === null) {
+      // 一度も取得していない（更新直後など）ときだけ、その場で取得する
+      $this->refresh();
+      return self::get_raw();
     }
-    $this->refresh();
+
+    if (self::is_due($stored)) {
+      self::schedule_refresh();
+    }
+
     return self::get_raw();
   }
 
-  private static function cached(): array|false
-  {
-    $cache = get_transient(self::OPTION_NAME);
-    return is_array($cache) && ($cache['context'] ?? '') === self::context() ? $cache : false;
-  }
-
+  /** GA4から取得して保存する。成功したら true。 */
   public function refresh(): bool
   {
-    $lock = 'ga4_ranking_fetch_lock';
-    $expires = (int) get_option($lock, 0);
+    $expires = (int) get_option(self::LOCK_NAME, 0);
     if ($expires && $expires < time()) {
-      delete_option($lock);
+      delete_option(self::LOCK_NAME);
     }
-    // add_optionの一意制約で、永続オブジェクトキャッシュの有無によらず多重取得を防ぐ。
-    if (!add_option($lock, time() + 120, '', false)) {
+    // add_optionの一意制約で、永続オブジェクトキャッシュの有無によらず多重取得を防ぐ
+    if (!add_option(self::LOCK_NAME, time() + 120, '', false)) {
       return false;
     }
-    $context = self::context();
+
     try {
-      $rows = $this->fetch_rows();
-      $cache = ['rows' => $rows, 'fetched_at' => time(), 'last_error' => null, 'last_error_at' => null];
-      $ttl = max(60, (int) apply_filters('original_ga4_ranking_refresh_interval', 12 * HOUR_IN_SECONDS));
-    } catch (\Throwable $e) {
-      $cache = ['rows' => [], 'fetched_at' => null, 'last_error' => self::safe_message($e), 'last_error_at' => time()];
-      $ttl = max(60, (int) apply_filters('original_ga4_ranking_error_ttl', 10 * MINUTE_IN_SECONDS));
-    }
-    // 取得途中に設定が変更されていたら、古い条件の結果を公開しない。
-    if ($context !== self::context()) {
-      delete_option($lock);
-      return false;
-    }
-    $cache['context'] = $context;
-    try {
-      set_transient(self::OPTION_NAME, $cache, $ttl);
-    } finally {
-      delete_option($lock);
-    }
-    return $cache['last_error'] === null;
-  }
+      $context = self::context();
+      $previous = self::stored();
+      $now = time();
 
-  /**
-   * @return array<int,array{post_id:int,pv:int}>
-   * @throws \Throwable
-   */
-  private function fetch_rows(): array
-  {
-    $encrypted = get_option('ga4_ranking_credentials', '');
-    $property_id = (string) get_option('ga4_ranking_property_id', '');
-
-    if (!is_string($encrypted) || $encrypted === '') {
-      throw new \RuntimeException('認証情報が設定されていません。設定画面でJSONキーを入力してください。');
-    }
-    if ($property_id === '') {
-      throw new \RuntimeException('GA4プロパティIDが設定されていません。');
-    }
-
-    $json = Credentials::decrypt($encrypted);
-    if ($json === null) {
-      throw new \RuntimeException('認証情報の復号に失敗しました。設定画面で再入力してください。');
-    }
-
-    $credentials = json_decode($json, true);
-    if (!is_array($credentials)) {
-      throw new \RuntimeException('認証情報の形式が正しくありません。設定画面で再入力してください。');
-    }
-
-    $args = [
-      'start_date' => (string) apply_filters('original_ga4_ranking_date_range_start', '30daysAgo'),
-      'url_filter' => (string) get_option('ga4_ranking_dimension_filter', ''),
-      'hostname' => (string) get_option('ga4_ranking_hostname', ''),
-      'limit' => (int) apply_filters('original_ga4_ranking_fetch_limit', 1000),
-      'timeout' => (int) apply_filters('original_ga4_ranking_api_timeout', 15),
-    ];
-
-    $raw_rows = $this->client->fetch($credentials, $property_id, $args);
-
-    return self::aggregate_by_post($raw_rows);
-  }
-
-  /**
-   * page_pathをpost_idに解決し、同じpost_idのPVを合算してPV降順に並べる。
-   *
-   * @param array<int,array{page_path:string,pv:int}> $raw_rows
-   * @return array<int,array{post_id:int,pv:int}>
-   */
-  private static function aggregate_by_post(array $raw_rows): array
-  {
-    $totals = [];
-    foreach ($raw_rows as $raw_row) {
-      $post_id = url_to_postid($raw_row['page_path']);
-      if (empty($post_id)) {
-        continue;
+      try {
+        $cache = [
+          'rows' => $this->fetcher->fetch_rows(),
+          'fetched_at' => $now,
+          'last_error' => null,
+          'last_error_at' => null,
+          'next_refresh_at' => $now + self::refresh_after(),
+        ];
+      } catch (\Throwable $e) {
+        // 失敗しても前回の結果は残し（ランキングを空にしない）、少し間をおいて取り直す
+        $cache = [
+          'rows' => $previous['rows'] ?? [],
+          'fetched_at' => $previous['fetched_at'] ?? null,
+          'last_error' => RankingFetcher::safe_message($e),
+          'last_error_at' => $now,
+          'next_refresh_at' => $now + max(60, (int) apply_filters('original_ga4_ranking_error_ttl', 10 * MINUTE_IN_SECONDS)),
+        ];
       }
-      $post_id = (int) $post_id;
-      $totals[$post_id] = ($totals[$post_id] ?? 0) + (int) $raw_row['pv'];
+
+      // 取得途中に設定が変わっていたら、古い条件の結果は保存しない
+      if ($context !== self::context()) {
+        return false;
+      }
+
+      $cache['context'] = $context;
+      update_option(self::OPTION_NAME, $cache, false);
+      return $cache['last_error'] === null;
+    } finally {
+      delete_option(self::LOCK_NAME);
     }
-
-    $rows = [];
-    foreach ($totals as $post_id => $pv) {
-      $rows[] = ['post_id' => $post_id, 'pv' => $pv];
-    }
-
-    usort($rows, static fn ($a, $b) => $b['pv'] <=> $a['pv']);
-
-    return $rows;
   }
 
-  /**
-   * エラーメッセージから秘密鍵などの機密情報を含みうる断片を取り除く。
-   */
-  private static function safe_message(\Throwable $e): string
+  /** 取得から更新時期までの秒数（既定は12時間の1時間前＝11時間） */
+  private static function refresh_after(): int
   {
-    $message = $e->getMessage();
-    if (stripos($message, 'private_key') !== false || stripos($message, 'BEGIN PRIVATE KEY') !== false) {
-      return get_class($e) . ': 認証情報に起因するエラーが発生しました。';
+    $interval = (int) apply_filters('original_ga4_ranking_refresh_interval', 12 * HOUR_IN_SECONDS);
+    return max(60, $interval - HOUR_IN_SECONDS);
+  }
+
+  private static function is_due(array $stored): bool
+  {
+    return ($stored['context'] ?? '') !== self::context()
+      || time() >= (int) ($stored['next_refresh_at'] ?? 0);
+  }
+
+  private static function schedule_refresh(): void
+  {
+    if (wp_next_scheduled(self::REFRESH_HOOK) === false) {
+      wp_schedule_single_event(time(), self::REFRESH_HOOK);
     }
-    return get_class($e) . ': ' . mb_substr($message, 0, 500);
+  }
+
+  private static function stored(): ?array
+  {
+    $stored = get_option(self::OPTION_NAME, null);
+    return is_array($stored) && isset($stored['rows']) && is_array($stored['rows']) ? $stored : null;
   }
 
   /**
-   * @return array{fetched_at:?int,rows:array<int,array{post_id:int,pv:int}>,last_error:?string,last_error_at:?int}
+   * 保存データをそのまま返す（条件が変わった直後は、取り直しが終わるまで前回の結果を返す）。
+   *
+   * @return array{rows:array<int,array{post_id:int,pv:int}>,fetched_at:?int,last_error:?string,last_error_at:?int}
    */
   public static function get_raw(): array
   {
-    $cache = self::cached();
-
     return array_merge([
-      'fetched_at' => null,
       'rows' => [],
+      'fetched_at' => null,
       'last_error' => null,
       'last_error_at' => null,
-    ], $cache === false ? [] : $cache);
+    ], self::stored() ?? []);
   }
 }

@@ -189,11 +189,7 @@ class SettingsPage
     if (!is_admin() || !current_user_can('manage_options')) {
       return;
     }
-    $value = get_option(self::OPT_CREDENTIALS, '');
-    if (!Credentials::looks_like_plaintext_json($value)) {
-      return;
-    }
-    update_option(self::OPT_CREDENTIALS, Credentials::encrypt($value), false);
+    Credentials::migrate_plaintext(self::OPT_CREDENTIALS);
   }
 
   public function render_credentials_field(): void
