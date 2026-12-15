@@ -20,8 +20,8 @@ RELEASE_DIR="${ROOT_DIR}/release"
 OUT_DIR="${RELEASE_DIR}/${SLUG}"
 PHP_BIN="${PHP_BIN:-php}"
 
-# 実行時に不要な開発用ファイル（出力から削除する）
-DEV_PATHS=(docs tests scripts .gitignore composer.json composer.lock vendor/.gitignore)
+# 実行時に不要なファイル（出力から削除する）
+DEV_PATHS=(docs tests scripts readme.md .gitignore composer.json composer.lock vendor/.gitignore)
 
 fail() {
   echo "[release] エラー: $*" >&2

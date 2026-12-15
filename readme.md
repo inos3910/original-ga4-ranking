@@ -129,7 +129,7 @@ bash scripts/release.sh
 ```
 
 - コミット済みの内容（`git archive HEAD`）を元にし、`vendor/` は `composer.lock` から `composer install --no-dev` で入れ直す。追跡対象のファイルに未コミットの変更があると止まる。
-- `docs/` `tests/` `scripts/` `composer.json` `composer.lock` などの開発用ファイルは含めない。
+- `readme.md` `docs/` `tests/` `scripts/` `composer.json` `composer.lock` など、実行時に使わないファイルは含めない（中身は `original-ga4-ranking.php` `uninstall.php` `includes/` `vendor/` だけ）。
 - 出力は次の2つ。
   - `release/original-ga4-ranking/`：そのままアップロードするフォルダ
   - `release/original-ga4-ranking-<Version>.zip`：管理画面の「プラグインを追加 → アップロード → 置き換え」用
