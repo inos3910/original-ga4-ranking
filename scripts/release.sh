@@ -60,6 +60,8 @@ composer install --working-dir="$OUT_DIR" --no-dev --no-interaction --no-progres
 for path in "${DEV_PATHS[@]}"; do
   rm -rf "${OUT_DIR:?}/${path}"
 done
+# Finder が出力フォルダを開くと .DS_Store が作られるため、ここでも消しておく
+find "$OUT_DIR" -name '.DS_Store' -delete
 
 # 7. 出力の検査
 [ -f "${OUT_DIR}/vendor/autoload.php" ] || fail "vendor/autoload.php がありません。"
@@ -72,7 +74,7 @@ OUT_VERSION="$(sed -n 's/^[[:space:]]*\*[[:space:]]*Version:[[:space:]]*\([0-9A-
 PHP_REQUIREMENT="$(grep -oE 'PHP_VERSION_ID >= [0-9]+' "${OUT_DIR}/vendor/composer/platform_check.php" 2>/dev/null || echo '記載なし')"
 
 # 8. ZIP の作成（最上位フォルダは ${SLUG}/）
-(cd "$RELEASE_DIR" && zip -qr -X "$(basename "$ZIP_PATH")" "$SLUG")
+(cd "$RELEASE_DIR" && zip -qr -X "$(basename "$ZIP_PATH")" "$SLUG" -x '*.DS_Store')
 
 # 9. 結果の表示
 FILE_COUNT="$(find "$OUT_DIR" -type f | wc -l | tr -d ' ')"
